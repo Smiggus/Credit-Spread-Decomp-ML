@@ -89,7 +89,6 @@ def test_each_company_month_is_solved_once_and_each_bond_gets_its_maturity(monke
     assert out.index.equals(panel_rows().index)
 
 
-@pytest.mark.skip(reason="waits for #15")
 def test_a_zero_sharpe_ratio_keeps_the_historical_default_rate():
     from src.merton import calibrated_spread, risk_neutral_pd
 
@@ -97,7 +96,6 @@ def test_a_zero_sharpe_ratio_keeps_the_historical_default_rate():
     assert calibrated_spread(0.01, sharpe=0.0, maturity=1.0, recovery=0.4) == pytest.approx(60.18, abs=0.01)
 
 
-@pytest.mark.skip(reason="waits for #15")
 def test_calibrated_spread_on_hand_computed_numbers():
     from src.merton import calibrated_spread, risk_neutral_pd
 
@@ -106,7 +104,6 @@ def test_calibrated_spread_on_hand_computed_numbers():
     assert calibrated_spread(pd_p, sharpe=0.5, maturity=4.0, recovery=0.4) == pytest.approx(250.08, abs=0.01)
 
 
-@pytest.mark.skip(reason="waits for #15")
 def test_default_rate_is_interpolated_and_refused_past_the_table():
     from src.merton import default_rate
 
@@ -115,6 +112,15 @@ def test_default_rate_is_interpolated_and_refused_past_the_table():
     assert default_rate(table, "IG", 0.5) == pytest.approx(0.0005)  # from zero at horizon 0
     with pytest.raises(ValueError, match="past"):
         default_rate(table, "IG", 4.0)
+    for maturity in (0.0, float("nan")):
+        with pytest.raises(ValueError, match="not positive"):
+            default_rate(table, "IG", maturity)
+
+
+def test_a_calibrated_spread_at_a_maturity_of_zero_is_empty():
+    from src.merton import calibrated_spread
+
+    assert math.isnan(calibrated_spread(0.01, sharpe=0.22, maturity=0.0, recovery=0.4))
 
 
 def test_yields_in_percent_become_continuous_rates():
@@ -271,3 +277,49 @@ def test_a_cell_one_company_dominates_is_blanked():
     table = merton_summary(cells([("1-3y", 6, 1), ("3-5y", 5, 7), ("5-7y", 6, 1)]), {"merton": "merton_spread_bps"})
     by_bucket = table[table["cut"] == "grade_maturity"].set_index("maturity_bucket")["model_mean_bp"]
     assert by_bucket.isna().to_dict() == {"1-3y": True, "3-5y": True, "5-7y": False}
+
+
+SETTINGS = {
+    "horizons": [1, 5],
+    "rating_default_rates_pct": {"A": [0.1, 1.0], "BBB": [0.4, 4.0], "B": [4.0, 20.0]},
+    "bucket_weights": {"IG": {"A": 1, "BBB": 3}, "HY": {"B": 1}},
+    "recovery": 0.4,
+    "sharpe": 0.2,
+}
+
+
+def test_bucket_rates_are_the_letter_rows_weighted_by_firm_counts():
+    from src.merton import bucket_default_rates
+
+    table = bucket_default_rates(SETTINGS)
+    assert table["IG"][1] == pytest.approx((0.001 + 3 * 0.004) / 4)
+    assert table["IG"][5] == pytest.approx((0.01 + 3 * 0.04) / 4)
+    assert table["HY"] == pytest.approx({1: 0.04, 5: 0.2})
+
+
+def test_each_bond_gets_its_buckets_rate_at_its_maturity_and_the_counts_add_up():
+    from src.merton import calibrated_spread, panel_calibrated_spreads
+
+    rows = pd.DataFrame({"grade_bucket": ["IG", "HY", "IG", None, "HY", "IG"],
+                         "years_to_maturity": [3.0, 1.0, 7.0, 2.0, 0.0, np.nan]}).set_axis([5, 9, 2, 7, 1, 3])
+    out, counts = panel_calibrated_spreads(rows, SETTINGS)
+    assert out.index.equals(rows.index)
+    a_3y, bbb_3y = (0.001 + 0.01) / 2, (0.004 + 0.04) / 2  # halfway between the 1 and 5 year rates
+    ig_3y = (a_3y + 3 * bbb_3y) / 4
+    assert out.loc[5, "calibrated_spread_bps"] == pytest.approx(calibrated_spread(ig_3y, 0.2, 3.0, 0.4))
+    assert out.loc[9, "calibrated_spread_bps"] == pytest.approx(calibrated_spread(0.04, 0.2, 1.0, 0.4))
+    assert out.loc[[2, 7, 1, 3], "calibrated_spread_bps"].isna().all()
+    assert counts == {"rows": 6, "priced": 2, "missing_input": 2, "bad_maturity": 1, "past_table": 1}
+
+
+def test_the_configured_table_is_complete_and_rises_with_horizon_and_from_ig_to_hy():
+    from src.config import load_config
+    from src.merton import bucket_default_rates
+
+    settings = load_config()["calibrated_merton"]
+    assert all(len(rates) == len(settings["horizons"]) for rates in settings["rating_default_rates_pct"].values())
+    table = bucket_default_rates(settings)
+    for bucket in ("IG", "HY"):
+        assert np.all(np.diff(list(table[bucket].values())) > 0)
+    assert all(table["HY"][h] > table["IG"][h] for h in settings["horizons"])
+    assert 0 < settings["recovery"] < 1 and settings["sharpe"] > 0

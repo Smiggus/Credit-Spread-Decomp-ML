@@ -49,3 +49,30 @@ trace:
   required_columns: [cusip_id, trd_exctn_dt, trd_exctn_tm, trd_rpt_dt, rptd_pr, entrd_vol_qt, rpt_side_cd,
                      cntra_mp_id, trc_st, msg_seq_nb, orig_msg_seq_nb, wis_fl, spcl_trd_fl, asof_cd,
                      days_to_sttl_ct, stlmnt_dt]
+
+# Stage (c), #15: Merton calibrated to historical default rates (docs/specs/c_default.md).
+calibrated_merton:
+  # Moody's average historical cumulative default rates, 1920 to 2012, in percent, by letter rating.
+  # Source: Feldhuetter and Schaefer (2018), "The Myth of the Credit Spread Puzzle", RFS 31(8), Table 8,
+  # the "Actual" rows. Bonds past the last horizon get no calibrated spread.
+  horizons: [1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20]
+  rating_default_rates_pct:
+    AAA: [0.00, 0.01, 0.03, 0.09, 0.17, 0.25, 0.52, 0.87, 1.16, 1.38, 1.71]
+    AA: [0.07, 0.22, 0.35, 0.54, 0.83, 1.17, 1.83, 2.50, 3.34, 4.52, 5.85]
+    A: [0.10, 0.31, 0.64, 0.99, 1.38, 1.78, 2.66, 3.62, 4.61, 5.99, 7.93]
+    BBB: [0.29, 0.86, 1.54, 2.29, 3.10, 3.90, 5.46, 7.11, 8.72, 10.87, 13.76]
+    BB: [1.35, 3.27, 5.46, 7.75, 9.92, 11.97, 15.71, 19.27, 22.47, 26.65, 32.06]
+    B: [3.80, 8.71, 13.72, 18.16, 22.06, 25.54, 31.41, 35.89, 39.58, 44.22, 49.14]
+    C: [14.02, 23.81, 31.21, 36.86, 41.40, 44.78, 49.63, 53.88, 58.02, 63.76, 71.34]
+  # The panel has only IG and HY, so each bucket's rate is its letter rows weighted by the number of
+  # S&P-rated industrial firms in Compustat that held each rating at some point from 1985 to 2012
+  # (a firm counts under every rating it held). Source: the same paper, Table 7.
+  bucket_weights:
+    IG: {AAA: 19, AA: 95, A: 385, BBB: 650}
+    HY: {BB: 998, B: 1014, C: 162}
+  # Moody's (2013) average recovery for senior unsecured bonds, 1982 to 2012, by post-default trading
+  # price, as used by Feldhuetter and Schaefer (2018), section 3.1.
+  recovery: 0.378
+  # The asset Sharpe ratio of Chen, Collin-Dufresne and Goldstein (2009), as used by Feldhuetter and
+  # Schaefer (2018), section 3.2.
+  sharpe: 0.22

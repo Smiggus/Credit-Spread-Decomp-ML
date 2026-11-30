@@ -1,7 +1,9 @@
-"""Merton (1974) spreads for the panel's bonds (stage c, #14). See docs/specs/c_default.md.
+"""Merton (1974) spreads for the panel's bonds, plain (#14) and calibrated (#15). See docs/specs/c_default.md.
 
-Each company-month's asset value and asset volatility are solved once from its equity value,
-equity volatility and debt. Each bond then gets the model spread at its own maturity.
+Plain: each company-month's asset value and asset volatility are solved once from its equity
+value, equity volatility and debt, and each bond gets the model spread at its own maturity.
+Calibrated: each bond is priced from the historical default rate of its grade at its maturity,
+moved to the pricing measure with the asset Sharpe ratio (Chen, Collin-Dufresne and Goldstein 2009).
 """
 
 from __future__ import annotations
@@ -82,6 +84,74 @@ def model_spread(assets, asset_vol, debt, rate, maturity):
     return float(spread) if spread.ndim == 0 else spread
 
 
+def risk_neutral_pd(pd_p, sharpe, maturity):
+    """The pricing-measure default probability N(N^-1(PD_P) + sharpe sqrt(T)), for scalars or columns."""
+    t = np.asarray(maturity, dtype=float)
+    out = norm.cdf(norm.ppf(np.asarray(pd_p, dtype=float)) + sharpe * np.sqrt(t))
+    return float(out) if np.ndim(out) == 0 else out
+
+
+def calibrated_spread(pd_p, sharpe, maturity, recovery):
+    """The calibrated Merton spread in bp, -(1/T) ln(1 - PD_Q (1 - R)), for scalars or columns.
+
+    Empty at a maturity of 0 or less, or a missing one.
+    """
+    t = np.asarray(maturity, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = -np.log1p(-risk_neutral_pd(pd_p, sharpe, t) * (1 - recovery)) / t * 1e4
+    out = np.where(t > 0, out, np.nan)
+    return float(out) if np.ndim(out) == 0 else out
+
+
+def _rates(table: dict, bucket: str, maturity) -> np.ndarray:
+    """Cumulative default rates at the maturities, interpolated from zero at horizon 0.
+
+    Empty past the last horizon and at a maturity of 0 or less.
+    """
+    horizons = sorted(table[bucket])
+    t = np.asarray(maturity, dtype=float)
+    rates = np.interp(t, [0.0] + horizons, [0.0] + [table[bucket][h] for h in horizons])
+    return np.where((t > 0) & (t <= horizons[-1]), rates, np.nan)
+
+
+def default_rate(table: dict, bucket: str, maturity: float) -> float:
+    """The cumulative default rate at a maturity; refuses one that is missing, not positive or past the table."""
+    last = max(table[bucket])
+    if maturity > last:
+        raise ValueError(f"maturity {maturity} is past the last published horizon {last}")
+    if not maturity > 0:
+        raise ValueError(f"maturity {maturity} is not positive")
+    return float(_rates(table, bucket, maturity))
+
+
+def bucket_default_rates(settings: dict) -> dict[str, dict[float, float]]:
+    """Each bucket's cumulative default rates as fractions, its letter rows weighted by ``bucket_weights``."""
+    letters = {name: np.asarray(pct, dtype=float) / 100 for name, pct in settings["rating_default_rates_pct"].items()}
+    table = {}
+    for bucket, weights in settings["bucket_weights"].items():
+        rates = sum(weight * letters[name] for name, weight in weights.items()) / sum(weights.values())
+        table[bucket] = dict(zip(settings["horizons"], rates.tolist()))
+    return table
+
+
+def panel_calibrated_spreads(panel: pd.DataFrame, settings: dict) -> tuple[pd.DataFrame, dict[str, int]]:
+    """The panel with ``calibrated_spread_bps`` added, and the counts of bond-months by outcome.
+
+    Each bond is priced from its grade bucket's default rate at its own maturity. A bond with no
+    known bucket or maturity, a maturity of 0 or less, or a maturity past the table is left empty.
+    rows = priced + missing_input + bad_maturity + past_table.
+    """
+    table = bucket_default_rates(settings)
+    maturity = panel["years_to_maturity"].to_numpy(dtype=float)
+    pd_p = np.full(len(panel), np.nan)
+    for bucket in table:
+        rows = (panel["grade_bucket"] == bucket).to_numpy()
+        pd_p[rows] = _rates(table, bucket, maturity[rows])
+    spread = calibrated_spread(pd_p, settings["sharpe"], maturity, settings["recovery"])
+    missing = ~panel["grade_bucket"].isin(list(table)).to_numpy() | np.isnan(maturity)
+    return panel.assign(calibrated_spread_bps=spread), _outcome_counts(missing, maturity, spread, "past_table")
+
+
 def _company_assets(panel: pd.DataFrame) -> pd.DataFrame:
     """One row per company-month with its inputs and its solved asset value and volatility.
 
@@ -97,8 +167,8 @@ def _company_assets(panel: pd.DataFrame) -> pd.DataFrame:
     return firms
 
 
-def _outcome_counts(missing, maturity, debt, spread) -> dict[str, int]:
-    """Bond-months by outcome; rows = priced + missing_input + bad_maturity + no_solution."""
+def _outcome_counts(missing, maturity, spread, other: str) -> dict[str, int]:
+    """Bond-months by outcome; rows = priced + missing_input + bad_maturity + other, the rest left empty."""
     priced = ~np.isnan(spread)
     bad_maturity = ~missing & (maturity <= 0)
     return {
@@ -106,8 +176,7 @@ def _outcome_counts(missing, maturity, debt, spread) -> dict[str, int]:
         "priced": int(priced.sum()),
         "missing_input": int(missing.sum()),
         "bad_maturity": int(bad_maturity.sum()),
-        "no_solution": int((~missing & ~bad_maturity & ~priced).sum()),
-        "no_debt": int((priced & (debt == 0)).sum()),
+        other: int((~missing & ~bad_maturity & ~priced).sum()),
     }
 
 
@@ -124,7 +193,8 @@ def panel_spreads(panel: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
     bond_missing = panel[[RATE_AT_MATURITY, "years_to_maturity"]].isna().any(axis=1).to_numpy()
     missing = rows["missing_input"].fillna(True).to_numpy(dtype=bool) | bond_missing
     spread = np.where(missing, np.nan, spread)
-    counts = _outcome_counts(missing, maturity, rows["total_debt"].to_numpy(dtype=float), spread)
+    counts = _outcome_counts(missing, maturity, spread, "no_solution")
+    counts["no_debt"] = int((~np.isnan(spread) & (rows["total_debt"].to_numpy(dtype=float) == 0)).sum())
     return panel.assign(merton_spread_bps=spread), counts
 
 
