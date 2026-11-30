@@ -16,7 +16,7 @@ Each stage is a [milestone](https://github.com/Smiggus/Credit-Spread-Decomp-ML/m
 |---|---|---|---|
 | 1 | (a) | SHAP split of a gradient boosting spread model by input group | Done |
 | 2 | (b) | Liquidity measures from trade-level TRACE in Spark | Done for 2024 to 2025; going back to 2002 is [#13](https://github.com/Smiggus/Credit-Spread-Decomp-ML/issues/13) |
-| 3 | (c) | Merton model and a ladder of default classifiers, from Naive Bayes and logit to trees, boosting and an MLP | Not started |
+| 3 | (c) | Merton model and a ladder of default classifiers, from Naive Bayes and logit to trees, boosting and an MLP | Merton and calibrated Merton done; the classifiers need the CRSP and Compustat data |
 | 3b | (c) | Survival, sequence and ensemble default models | Not started |
 | 4 | (h) | 10-K and 10-Q parsing from SEC EDGAR: subsidiaries, default warnings, debt maturities, text tone | Not started |
 | 5 | (d) | Company network in Spark GraphFrames: customer, supplier and parent links, ratings and contagion | Not started |
@@ -92,6 +92,29 @@ What this shows:
 - **Leaving out the other groups costs less than in stage a.** In HY the rise for stock and balance sheet falls from 10.2 to 5.6 bp, and for company from 4.0 to 1.1 bp. The new measures may carry some of the same information, since trading costs and price swings are larger for bonds closer to default. Stage c's default models can test this.
 
 Tables: [`reports/b_cleaning_counts.csv`](reports/b_cleaning_counts.csv), [`reports/b_liquidity_summary.csv`](reports/b_liquidity_summary.csv) (quartiles of each measure by grade and month, blank below five bonds), [`reports/b_group_shares.csv`](reports/b_group_shares.csv) and [`reports/b_drop_group.csv`](reports/b_drop_group.csv). Reproduce with `python -m scripts.b_liquidity` on the Spark server (about 13 minutes), then `python -m scripts.b_rerun_shap` (about 10 minutes).
+
+### Stage c so far: Merton and calibrated Merton spreads
+
+Stage c builds the default part of the spread three ways. Two are done: the Merton (1974) model, and Merton calibrated to historical default rates. Both run on the panel's train and valid months (January 2024 to November 2025). Spec: [`docs/specs/c_default.md`](docs/specs/c_default.md).
+
+- **Merton** solves each company-month's asset value and asset volatility from its equity value, equity volatility and debt, then prices each bond at its own maturity.
+- **Calibrated Merton** follows Chen, Collin-Dufresne and Goldstein (2009). Each bond's historical default rate at its maturity is moved to the pricing measure with an asset Sharpe ratio of 0.22, and priced with a recovery rate of 37.8%. The default rates are Moody's averages for 1920 to 2012 by letter rating, as printed in Feldhütter and Schaefer (2018). The panel has only IG and HY, so each bucket's rate is its letter ratings weighted by the number of S&P-rated firms that held each rating at some point from 1985 to 2012: 5.5% at 10 years for IG and 29.6% for HY.
+
+Mean model spread against the mean observed spread, on the bond-months each model prices:
+
+| Model | IG train | IG valid | HY train | HY valid |
+|---|---|---|---|---|
+| Merton | 2.4 of 87.1 bp (3%) | 6.1 of 74.8 bp (8%) | 12.5 of 243.9 bp (5%) | 20.3 of 196.4 bp (10%) |
+| Calibrated Merton | 88.5 of 83.1 bp (106%) | 89.2 of 72.0 bp (124%) | 437.8 of 258.6 bp (169%) | 436.6 of 214.0 bp (204%) |
+
+What this shows:
+
+- **Plain Merton explains almost none of the spread.** Most companies have assets far above their debt, so the model's one-year default probability is close to zero. The median IG model spread is under 1 bp.
+- **Calibrated Merton matches the IG spread and goes past it, at 106% to 124%.** Feldhütter and Schaefer (2018) find the same with default rates measured from 1920, which include the 1930s. Their average IG model spread is 111 bp against 92 bp observed, a gap inside their confidence band. That removes the IG credit spread puzzle. The IG weighting here gives BBB 57%, so a panel with more A bonds would get a lower rate. The IG model spread rises with maturity faster than the observed spread. It is below the observed spread at 1 to 3 years, mixed at 3 to 5 years, and above it from 5 years on.
+- **The HY figure is likely too high because of the weighting.** The HY rate gives B and C ratings 54% of the weight. The panel's mean HY spread of 214 to 259 bp is closer to a BB spread, so its HY bonds may lean towards BB, which would need a much lower rate. Letter ratings would settle this. The spec keeps the switch to per-rating calibration for when they arrive.
+- **18% of bond-months have no calibrated spread.** Their maturity is past the 20 years the default table covers.
+
+Tables: [`reports/c_merton.csv`](reports/c_merton.csv) (means and quartiles by grade and maturity, blank below five companies or where one company holds over half the rows) and [`reports/c_merton_coverage.csv`](reports/c_merton_coverage.csv) (bond-months by outcome). Reproduce with `python -m scripts.c_merton` (about 5 seconds).
 
 ## Data
 

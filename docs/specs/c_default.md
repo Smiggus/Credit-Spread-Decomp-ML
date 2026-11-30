@@ -4,7 +4,7 @@ Milestone: [Stage c, Merton and the classifier ladder](https://github.com/Smiggu
 
 ## Why this stage
 
-Stages a and b describe what a spread model uses. They do not say how much of the spread pays for default. This stage builds the default part three ways, from the Merton model, from Merton calibrated to historical default rates, and from a machine learning default model trained on decades of listed companies. It then splits each bond's spread into a default part, a liquidity part, a market part and the rest. The calibrated Merton spread should reproduce the credit spread puzzle: a small default share in IG and a larger one in HY. Whether the ML default model explains more of the spread is the open question.
+Stages a and b describe what a spread model uses. They do not say how much of the spread pays for default. This stage builds the default part three ways, from the Merton model, from Merton calibrated to historical default rates, and from a machine learning default model trained on decades of listed companies. It then splits each bond's spread into a default part, a liquidity part, a market part and the rest. Calibrated to default rates from 1970, the Merton spread in the literature gives a small default share in IG and a larger one in HY, which is the credit spread puzzle. Calibrated to rates from 1920, as here, it explains most of the IG spread (Feldhütter and Schaefer 2018). Whether the ML default model explains more of the spread is the open question.
 
 Stage b found that leaving out the stock and balance sheet group costs HY less once the liquidity measures are in (5.6 bp against 10.2 bp). The split in #20 shows whether the measures carry default information.
 
@@ -48,14 +48,14 @@ A company-month with no debt gets a spread of 0. One with a missing or out-of-ra
 
 ## Merton calibrated to historical default rates (#15)
 
-Huang and Huang (2012) pick each rating's asset volatility so that the model's default probability matches the historical default rate, then compute the spread. This stage uses the shorter route of Chen, Collin-Dufresne and Goldstein (2009): in the Merton model, the default probability under the pricing measure is the historical one shifted by the asset Sharpe ratio lambda, so the historical default rate and lambda give the spread without solving for volatility. The panel has only IG and HY (`grade_bucket`), not letter ratings, so the calibration is by IG and HY and maturity, against the published cumulative default rates of investment-grade and speculative-grade issuers.
+Huang and Huang (2012) pick each rating's asset volatility so that the model's default probability matches the historical default rate, then compute the spread. This stage uses the shorter route of Chen, Collin-Dufresne and Goldstein (2009): in the Merton model, the default probability under the pricing measure is the historical one shifted by the asset Sharpe ratio lambda, so the historical default rate and lambda give the spread without solving for volatility. The panel has only IG and HY (`grade_bucket`), not letter ratings, so the calibration is by IG and HY and maturity. The published table is by letter rating: Moody's average cumulative default rates for 1920 to 2012, as printed in Feldhütter and Schaefer (2018), Table 8. Each bucket's rate is its letter rows weighted by the number of S&P-rated firms that held each rating, from the same paper's Table 7 (AAA to BBB for IG, BB to C for HY).
 
 Letter ratings would be better. Default rates rise steeply from A to BBB to BB to B, and the spread is not linear in the default rate, so one IG-wide rate misprices both ends of IG. The data platform is scoping a source of dated issue-level ratings (the agencies' public rating histories under SEC Rule 17g-7(b)). If it arrives, #15 calibrates each rating against that rating's published default rates, and the IG and HY results become the bond-weighted totals of the ratings in each. The table of default rates is keyed by bucket, so the same functions serve both.
 
 - PD_Q(T) = N( N^-1(PD_P(T)) + lambda sqrt(T) )
 - s(T) = -(1 / T) ln( 1 - PD_Q(T) (1 - R) )
 
-PD_P(T) is the historical cumulative default rate at horizon T, interpolated linearly between the published horizons and from zero at horizon 0. `default_rate` refuses a maturity past the last published horizon; on the panel, such a bond gets an empty calibrated spread and is counted in the report. R is the recovery rate. The default rates, the recovery rate and lambda go in `config.yaml` in #15, each with its source table named next to it. Lambda follows Chen, Collin-Dufresne and Goldstein's calibration from the equity premium.
+PD_P(T) is the historical cumulative default rate at horizon T, interpolated linearly between the published horizons and from zero at horizon 0. `default_rate` refuses a maturity past the last published horizon; on the panel, such a bond gets an empty calibrated spread and is counted in the report. R is the recovery rate. The default rates, the recovery rate and lambda go in `config.yaml` in #15, each with its source table named next to it. Lambda is Chen, Collin-Dufresne and Goldstein's 0.22, and R is Moody's 37.8% for senior unsecured bonds, both as used by Feldhütter and Schaefer (2018). The coverage report counts the calibrated spread's bond-months by outcome too: priced, missing input (no grade or maturity), bad maturity and past the table.
 
 ## Default labels (#16)
 
@@ -173,9 +173,11 @@ Window: January 1980 to the latest month on WRDS. Every column as WRDS serves it
 | `merton.panel_spreads(panel)` | Solves each company-month once and adds `merton_spread_bps` to every bond row, priced against that company-month's debt; bonds with no ticker are left empty; returns the bond-months by outcome, which add up to the rows | #14 |
 | `merton.merton_summary(frame, models)` | Each model's mean and quartiles against the observed spread, and its default share, by partition, grade and maturity; values left empty below 5 companies, where one company holds over half the rows, and in a partner cell so a blank cell cannot be worked out from its grade's total | #14 |
 | `panel.load_panel(..., extra_columns)` | Reads panel columns that are not model inputs, such as `ust_yield_at_maturity_pct` | #14 |
-| `merton.risk_neutral_pd(pd, sharpe, maturity)` | PD_Q from PD_P | #15 |
-| `merton.calibrated_spread(pd, sharpe, maturity, recovery)` | The calibrated spread in bp | #15 |
-| `merton.default_rate(table, bucket, maturity)` | The cumulative default rate at a maturity, interpolated; refuses one past the table | #15 |
+| `merton.risk_neutral_pd(pd_p, sharpe, maturity)` | PD_Q from PD_P | #15 |
+| `merton.calibrated_spread(pd_p, sharpe, maturity, recovery)` | The calibrated spread in bp; empty at a maturity of 0 or less | #15 |
+| `merton.default_rate(table, bucket, maturity)` | The cumulative default rate at a maturity, interpolated; refuses one past the table, and one that is missing or not positive | #15 |
+| `merton.bucket_default_rates(settings)` | Each bucket's default rates as fractions, its letter rows weighted by firm counts | #15 |
+| `merton.panel_calibrated_spreads(panel, settings)` | Adds `calibrated_spread_bps` to every bond row from its bucket's rate at its maturity; returns the bond-months by outcome, which add up to the rows | #15 |
 | `delivery.check_delivery(...)` | The stage b delivery check, moved from `trace` to `src/delivery.py` so both stages use it | #16 |
 | `company.failures(delistings, deletions, codes)` | One failure date per company, the earlier source winning | #16 |
 | `company.labels(months, failures, horizon=12, last_month=None)` | The 12-month label per company-month; drops rows from the failure on; empty where the window runs past `last_month` | #16 |
@@ -221,6 +223,9 @@ Written before the code and skipped until their issue is done. Imports sit insid
 | With a zero Sharpe ratio the pricing-measure default probability equals the historical one: PD 1%, R = 40%, T = 1 gives 60.2 bp | #15 |
 | PD_P = N(-2), lambda = 0.5, T = 4, R = 40% gives PD_Q = N(-1) = 15.87% and 250.1 bp | #15 |
 | The default rate halfway between two published horizons is the average of the two, a maturity before the first is interpolated from zero, and one past the table is refused | #15 |
+| A bucket's rate is its letter rows weighted by firm counts | #15 |
+| Each bond gets its bucket's rate at its own maturity; bonds with no grade, a bad maturity or one past the table are left empty, and the counts add up | #15 |
+| The configured table is complete and rises with horizon and from IG to HY | #15 |
 | A CRSP failure four months before Compustat's deletion dates the failure at the CRSP date | #16 |
 | A Compustat deletion for a merger is not a failure | #16 |
 | Month t is labelled 1 when the failure falls in t + 1 to t + 12, 0 otherwise; rows from the failure month on are dropped | #16 |
@@ -252,6 +257,7 @@ Written before the code and skipped until their issue is done. Imports sit insid
 - Bharath and Shumway (2008), "Forecasting default with the Merton distance to default model", *Review of Financial Studies* 21(3), 1339-1369.
 - Campbell, Hilscher and Szilagyi (2008), "In search of distress risk", *Journal of Finance* 63(6), 2899-2939.
 - Chen, Collin-Dufresne and Goldstein (2009), "On the relation between the credit spread puzzle and the equity premium puzzle", *Review of Financial Studies* 22(9), 3367-3409.
+- Feldhütter and Schaefer (2018), "The myth of the credit spread puzzle", *Review of Financial Studies* 31(8), 2897-2942.
 - Hull, *Options, Futures, and Other Derivatives*, the chapter on credit risk: the worked example of estimating default probability from equity prices.
 - Huang and Huang (2012), "How much of the corporate-Treasury yield spread is due to credit risk?", *Review of Asset Pricing Studies* 2(2), 153-202.
 - Merton (1974), "On the pricing of corporate debt: the risk structure of interest rates", *Journal of Finance* 29(2), 449-470.
