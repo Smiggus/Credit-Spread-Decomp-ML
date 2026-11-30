@@ -1,5 +1,7 @@
 # Credit Spread Decomposition and ML Bond Pricer
 
+> Extends our IE Machine Learning II group project, [Corporate bond pricing with machine learning](https://github.com/IE-MBDS-Group-2/2.7-ML), which I proposed and led.
+
 Splits US corporate bond spreads into default, liquidity and risk premium parts using TRACE data, liquidity measures built in Spark, an ML default model, a Merton structural model, a company network in GraphFrames and CDS, then prices bonds from the Treasury curve plus an ML spread forecast.
 
 ## The question
